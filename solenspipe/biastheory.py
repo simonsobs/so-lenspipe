@@ -35,6 +35,21 @@ import pytempura
 
 _N1_ESTS = ['TT','EE','EB','TE','TB']
 _N1_MIX_KEYS = ['TTEE','TTEB','TTTE','TTTB','EEEB','EETE','EETB','EBTE','EBTB','TETB']
+# estimators combined by the named minimum-variance estimators (falafel.qe / pytempura.norm):
+# MV all five, MVPOL the EE and EB legs only, a single name its own diagonal term
+_N1_COMBOS = {'MV': ['TT','EE','EB','TE','TB'], 'MVPOL': ['EE','EB']}
+
+
+def n1_ests(est='MV'):
+    """Estimators combined by `est`, in _N1_ESTS order: a name ('MV', 'MVPOL', or
+    one of TT,EE,EB,TE,TB), a list of the five names, or None (= 'MV')."""
+    if est is None:
+        est = 'MV'
+    ests = _N1_COMBOS.get(est, [est]) if isinstance(est, str) else list(est)
+    bad = [e for e in ests if e not in _N1_ESTS]
+    if bad or not ests or len(set(ests)) != len(ests):
+        raise ValueError(f'unknown N1 estimator(s) {est!r}: use MV, MVPOL or a subset of {_N1_ESTS}')
+    return [e for e in _N1_ESTS if e in ests]
 
 
 def _place(arr, first_l, lmaxmax):
@@ -122,23 +137,30 @@ def n1_pairs(clpp, norms, cl_fid, cl_resp, cl_total, lmin, lmax,
 
 
 def n1_mv(clpp, norms, cl_fid, cl_resp, cl_total, lmin, lmax,
-          Lmin_out=2, Lmax_out=3000, Lstep=20, return_pairs=False):
+          Lmin_out=2, Lmax_out=3000, Lstep=20, return_pairs=False, ests=None):
     """Minimum-variance N1^{phi} on the output bins, combining the 15 pair
     N1s with inverse-noise weights w_i = 1/A_i^{phi} (common kappa factors
     cancel between numerator and normalization). Inputs as in n1_pairs.
 
+    ests selects the estimators that are combined (see n1_ests): None or 'MV'
+    is all five (the default, unchanged), 'MVPOL' is EE and EB with their
+    mixed term, 'TT' is the TT diagonal term alone. The Fortran call computes
+    all 15 pairs in every case, so the cost does not depend on ests, and
+    norms needs all five keys.
+
     Returns (L, n1mv_phi) or (L, n1mv_phi, pairs)."""
+    ests = n1_ests(ests)
     pairs = n1_pairs(clpp, norms, cl_fid, cl_resp, cl_total, lmin, lmax,
                      Lmin_out, Lmax_out, Lstep)
     L = pairs['L']
     with np.errstate(divide='ignore', invalid='ignore'):
-        w = {k: 1. / np.asarray(norms[k], dtype=np.float64)[L] for k in _N1_ESTS}
+        w = {k: 1. / np.asarray(norms[k], dtype=np.float64)[L] for k in ests}
         s = np.zeros(L.size)
         num = np.zeros(L.size)
-        for i, e1 in enumerate(_N1_ESTS):
+        for i, e1 in enumerate(ests):
             s += w[e1]
             num += pairs[e1] * w[e1]**2
-            for e2 in _N1_ESTS[i + 1:]:
+            for e2 in ests[i + 1:]:
                 num += 2. * pairs[e1 + e2] * w[e1] * w[e2]
         mv = np.nan_to_num(num / s**2)
     if return_pairs:
@@ -148,7 +170,7 @@ def n1_mv(clpp, norms, cl_fid, cl_resp, cl_total, lmin, lmax,
 
 def n1mv_dclkk_kernel(clpp, norms, cl_fid, cl_resp, cl_total, lmin, lmax,
                       Lmin_out=2, Lmax_out=3000, Lstep=20, eps=0.001,
-                      comm=None):
+                      comm=None, ests=None):
     """Finite-difference derivative of the MV N1 with respect to C_L^{kappa
     kappa}, as a per-unit-multipole response kernel.
 
@@ -161,7 +183,8 @@ def n1mv_dclkk_kernel(clpp, norms, cl_fid, cl_resp, cl_total, lmin, lmax,
     C^{kappakappa}(L') once interpolated to all L' (see kernel_to_matrix).
 
     If comm is given the node loop is MPI-distributed (allgatherv order is
-    preserved by the contiguous task split of mpi.distribute).
+    preserved by the contiguous task split of mpi.distribute). ests as in
+    n1_mv (default: the five-estimator MV).
 
     Returns (Lout, nodes, K) with K of shape (len(Lout), len(nodes))."""
     nodes, dph = phi_sample(Lmax_out)
@@ -179,9 +202,9 @@ def n1mv_dclkk_kernel(clpp, norms, cl_fid, cl_resp, cl_total, lmin, lmax,
         up = clpp.copy(); up[node] = (1. + eps) * clpp[node]
         dn = clpp.copy(); dn[node] = (1. - eps) * clpp[node]
         _, a = n1_mv(up, norms, cl_fid, cl_resp, cl_total, lmin, lmax,
-                     Lmin_out, Lmax_out, Lstep)
+                     Lmin_out, Lmax_out, Lstep, ests=ests)
         _, b = n1_mv(dn, norms, cl_fid, cl_resp, cl_total, lmin, lmax,
-                     Lmin_out, Lmax_out, Lstep)
+                     Lmin_out, Lmax_out, Lstep, ests=ests)
         # dN1^phi/dC^pp at the node, with the quadrature weight divided out
         dphi = (a - b) / (2. * eps * clpp[node] * dph[j])
         # phi -> kappa on both axes
@@ -891,7 +914,7 @@ def _split_tasks(ntasks, comm):
 
 
 def norm_derivative_cmb(ucls, tcls, lmin, lmax, k_ellmax=4000, lmax_in=3000,
-                        band=10, eps=0.05, specs=_SPECS, comm=None, verbose=True):
+                        band=10, eps=0.05, specs=_SPECS, comm=None, verbose=True, ests=None):
     """Derivative of the plain MV lensing normalization with respect to the
     CMB power spectra of the map, dA_L/dC^X_l, in the convention of the DR6
     like_corrs matrix.
@@ -909,6 +932,13 @@ def norm_derivative_cmb(ucls, tcls, lmin, lmax, k_ellmax=4000, lmax_in=3000,
     BB -> none), so only that subset is recomputed per perturbation and
     dA_MV/dC = -A_MV^2 sum_i d(A_i^{-1})/dC. Bias hardening is not included
     (plain MV, as the fiducial A_MV this pairs with).
+
+    ests (see n1_ests; default None = 'MV', unchanged) selects the estimators
+    of the harmonic sum: 'MVPOL' is EE and EB, 'TT' the TT estimator alone.
+    The combined normalization is then A = 1 / sum_{i in ests} A_i^{-1}, a
+    spectrum whose estimators are all outside ests gets a zero matrix and no
+    perturbation is run for it (MVPOL depends on C^EE only, TT on C^TT only).
+    The returned keys keep their names: 'A_mv' is the combined normalization.
 
     Perturbations are additive on bands of `band` multipoles from lmin to
     lmax, C^X -> C^X +- eps S^X (S from perturbation_scale); the per-multipole
@@ -942,12 +972,14 @@ def norm_derivative_cmb(ucls, tcls, lmin, lmax, k_ellmax=4000, lmax_in=3000,
         with np.errstate(divide='ignore', invalid='ignore'):
             return np.where(a > 0, 1. / a, 0.)
 
+    comb = [e for e in _NORM_ESTS if e in n1_ests(ests)]       # the estimators combined
+    spec_ests = {X: [e for e in NORM_SPEC_ESTS[X] if e in comb] for X in NORM_SPEC_ESTS}
     A0 = norms(_NORM_ESTS, ucls)
-    s = sum(inv(A0[e]) for e in _NORM_ESTS)
+    s = sum(inv(A0[e]) for e in comb)
     A_mv = inv(s)
 
     lo, hi, centres = spectrum_bands(lmin, lmax, band)
-    tasks = [(X, j) for X in specs if NORM_SPEC_ESTS[X] for j in range(len(centres))]
+    tasks = [(X, j) for X in specs if spec_ests[X] for j in range(len(centres))]
     my = _split_tasks(len(tasks), comm)
     out = np.zeros((len(my), k_ellmax + 1))
     t0 = time.time()
@@ -958,10 +990,10 @@ def norm_derivative_cmb(ucls, tcls, lmin, lmax, k_ellmax=4000, lmax_in=3000,
         up = dict(ucls); dn = dict(ucls)
         up[X] = ucls[X].copy(); up[X][sl] += eps * S[sl]
         dn[X] = ucls[X].copy(); dn[X][sl] -= eps * S[sl]
-        ests = NORM_SPEC_ESTS[X]
-        Au, Ad = norms(ests, up), norms(ests, dn)
+        pert = spec_ests[X]
+        Au, Ad = norms(pert, up), norms(pert, dn)
         d = np.zeros(k_ellmax + 1)
-        for e in ests:
+        for e in pert:
             d += inv(Au[e]) - inv(Ad[e])
         out[n] = d / (2. * eps * (hi[j] - lo[j]))          # band-averaged g = d(1/A)/dC * S
         if verbose and rank0 and (n % 50 == 0 or n == len(my) - 1):
@@ -980,7 +1012,7 @@ def norm_derivative_cmb(ucls, tcls, lmin, lmax, k_ellmax=4000, lmax_in=3000,
         else:
             m, renorm[X] = np.zeros((k_ellmax + 1, lmax_in + 1)), 0.
         M[X] = m
-    return {'L': np.arange(k_ellmax + 1), 'A_mv': A_mv, 'A_est': A0, 'M_phi': M,
+    return {'L': np.arange(k_ellmax + 1), 'A_mv': A_mv, 'A_est': A0, 'M_phi': M, 'ests': comb,
             'bands': (lo, hi, centres), 'gbar': out, 'tasks': tasks, 'renorm_max_dev': renorm}
 
 
@@ -1038,6 +1070,10 @@ def harden_tt_row(M_tt, A_mv, A_tt, A_src, R12, dR_src):
     derivative changes:
         dA_eff/dC^TT = [dA_MV/dC^TT + A_MV^2 A_src R12 dR_sphi/dC^TT] / D.
     EE, TE, BB rows are unchanged (R_TT and R_sphi depend on C^TT only).
+    The same expression holds for any combination that contains the TT leg,
+    with A_mv its combined normalization: for the profile-hardened TT
+    estimator alone, g = A_TT (x_TT - A_src R12 x_src) / D, pass A_mv = A_TT
+    and M_tt = dA_TT/dC^TT (norm_derivative_cmb(ests='TT')).
     All inputs in phi units at the fiducial: M_tt (L, l) = dA_MV/dC^TT,
     A_mv, A_tt (the stage_norm Als['TT'][0] used as Al3), A_src, R12 (the
     stored R_src_tt), dR_src (L, l) from srccross_derivative_tt."""
@@ -1052,7 +1088,7 @@ def harden_tt_row(M_tt, A_mv, A_tt, A_src, R12, dR_src):
 
 def n1mv_derivative_cmb(clpp, norms, cl_fid, cl_resp, cl_total, lmin, lmax,
                         Lmin_out=2, Lmax_out=3000, Lstep=40, band=40, eps=0.05,
-                        specs=_SPECS, comm=None, verbose=True):
+                        specs=_SPECS, comm=None, verbose=True, ests=None):
     """Finite-difference derivative of the MV N1^kappa with respect to the
     CMB spectra of the map, dN1^kappa(L)/dC^X_l, on bands of `band`
     multipoles. The map spectra are the response spectra cl_resp of the
@@ -1060,7 +1096,8 @@ def n1mv_derivative_cmb(clpp, norms, cl_fid, cl_resp, cl_total, lmin, lmax,
     cl_total and the normalizations norms stay fixed, as in the estimator.
     N1 is quadratic in cl_resp, so the central difference is exact in eps.
     Perturbations and the per-multipole reduction are as in
-    norm_derivative_cmb. Inputs otherwise as in n1_mv.
+    norm_derivative_cmb. Inputs otherwise as in n1_mv, including ests
+    (default: the five-estimator MV).
 
     Returns (Lout, centres, D) with D[X] of shape (len(Lout), nbands): the
     derivative at the band centre, in kappa units per unit C_l."""
@@ -1080,8 +1117,8 @@ def n1mv_derivative_cmb(clpp, norms, cl_fid, cl_resp, cl_total, lmin, lmax,
         up = dict(cl_resp); dn = dict(cl_resp)
         up[X] = cl_resp[X].copy(); up[X][sl] += eps * S[sl]
         dn[X] = cl_resp[X].copy(); dn[X][sl] -= eps * S[sl]
-        _, a = n1_mv(clpp, norms, cl_fid, up, cl_total, lmin, lmax, Lmin_out, Lmax_out, Lstep)
-        _, b = n1_mv(clpp, norms, cl_fid, dn, cl_total, lmin, lmax, Lmin_out, Lmax_out, Lstep)
+        _, a = n1_mv(clpp, norms, cl_fid, up, cl_total, lmin, lmax, Lmin_out, Lmax_out, Lstep, ests=ests)
+        _, b = n1_mv(clpp, norms, cl_fid, dn, cl_total, lmin, lmax, Lmin_out, Lmax_out, Lstep, ests=ests)
         out[n] = (a - b) / (2. * eps * (hi[j] - lo[j])) * kfac   # band-averaged g in kappa units
         if verbose and rank0:
             print(f'  N1 derivative: task {n + 1}/{len(my)} on rank 0 ({X}, band {j}), '
