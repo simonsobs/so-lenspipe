@@ -1034,6 +1034,9 @@ def diagonal_RDN0cross(est1,X,U,coaddX,coaddU,filters,mask,lmin,lmax,est2=None,c
     # MV/MVPOL paths rebuild their own arrays from the full D_l/S_l.
     d_ocl=np.array([D_l[0][:ls.size],D_l[1][:ls.size],D_l[2][:ls.size],D_l[3][:ls.size]])
     s_ocl=np.array([S_l[0][:ls.size],S_l[1][:ls.size],S_l[2][:ls.size],S_l[3][:ls.size]])
+    # sxs spectra of the single-estimator branches: per-realization S-D by default, the
+    # ensemble mean when smd is given (as diagonal_RDN0mv; ported from origin/unified-dumbn0 64545f1)
+    smd_ocl = np.asarray(smd)[:, :ls.size] if smd is not None else (s_ocl - d_ocl)
     ocl=ffl
     ocl[np.where(ocl==0)] = 1e30
     if est2 is None:
@@ -1049,7 +1052,7 @@ def diagonal_RDN0cross(est1,X,U,coaddX,coaddU,filters,mask,lmin,lmax,est2=None,c
             AcTT0[np.where(AcTT0==0)] = 1e30
 
             #sxs
-            cl=ocl**2/(s_ocl-d_ocl) #the larger the difference, the smaller the actt1 and hence the larger 1/actt1
+            cl=ocl**2/(smd_ocl) #the larger the difference, the smaller the actt1 and hence the larger 1/actt1
             AgTT1,AcTT1=pytempura.norm_lens.qtt(lmax, rlmin, rlmax, lcl[0,:],lcl[0,:],cl[0,:])
             AgTT1[np.where(AgTT1==0)] = 1e30
             AcTT1[np.where(AcTT1==0)] = 1e30
@@ -1065,14 +1068,14 @@ def diagonal_RDN0cross(est1,X,U,coaddX,coaddU,filters,mask,lmin,lmax,est2=None,c
                 ocl= ffl
                 cl=ffl**2/(d_ocl*profile**2)
                 AsTT0=pytempura.norm_src.qtt(Lmax, rlmin, rlmax,cl[0,:])*profile**2
-                cl=ocl**2/((s_ocl-d_ocl)*profile**2)
+                cl=ocl**2/((smd_ocl)*profile**2)
                 AsTT1=pytempura.norm_src.qtt(Lmax, rlmin, rlmax,cl[0,:])*profile**2
                 n0TTs = AsTT**2*(1./AsTT0-1./AsTT1)*(AgTT*response)**2
                 #get the cross term
                 cl=ffl**2/(d_ocl*profile)
                 AxTT0=pytempura.norm_lens.stt(lmax,rlmin,rlmax, lcl[0,:],cl[0,:])/profile
                 #(data-sim) x (data-sim)
-                cl=ffl**2/((s_ocl-d_ocl)*profile)
+                cl=ffl**2/((smd_ocl)*profile)
                 AxTT1=pytempura.norm_lens.stt(lmax, rlmin, rlmax, lcl[0,:],cl[0,:])/profile
                 n0TTx = -1*AgTT*AsTT*(AxTT0-AxTT1)*2*nlpp*response
                 prefactor=1/(1-nlpp*nlss*response**2)**2
@@ -1080,16 +1083,16 @@ def diagonal_RDN0cross(est1,X,U,coaddX,coaddU,filters,mask,lmin,lmax,est2=None,c
                 print("finished bh")
 
         elif est1=='TE':
-            AgTE,AcTE=pytempura.norm_lens.qte(lmax, rlmin, rlmax, lcl[3,:],ocl[0,:],ocl[1,:])
+            AgTE,AcTE=pytempura.norm_lens.qte(lmax, rlmin, rlmax, lcl[3,:],lcl[3,:],ocl[0,:],ocl[1,:])
             #dxd
             cl=ocl**2/(d_ocl)
-            AgTE0,AcTE0=pytempura.norm_lens.qte(lmax, rlmin, rlmax, lcl[3,:],cl[0,:],cl[1,:])
+            AgTE0,AcTE0=pytempura.norm_lens.qte(lmax, rlmin, rlmax, lcl[3,:],lcl[3,:],cl[0,:],cl[1,:])
             AgTE0[np.where(AgTE0==0)] = 1e30
             AcTE0[np.where(AcTE0==0)] = 1e30
 
             #sxs
-            cl=ocl**2/(s_ocl-d_ocl) #the larger the difference, the smaller the actt1 and hence the larger 1/actt1
-            AgTE1,AcTE1=pytempura.norm_lens.qte(lmax, rlmin, rlmax, lcl[3,:],cl[0,:],cl[1,:])
+            cl=ocl**2/(smd_ocl) #the larger the difference, the smaller the actt1 and hence the larger 1/actt1
+            AgTE1,AcTE1=pytempura.norm_lens.qte(lmax, rlmin, rlmax, lcl[3,:],lcl[3,:],cl[0,:],cl[1,:])
             AgTE1[np.where(AgTE1==0)] = 1e30
             AcTE1[np.where(AcTE1==0)] = 1e30
 
@@ -1107,7 +1110,7 @@ def diagonal_RDN0cross(est1,X,U,coaddX,coaddU,filters,mask,lmin,lmax,est2=None,c
             AcEE0[np.where(AcEE0==0)] = 1e30
 
             #sxs
-            cl=ocl**2/(s_ocl-d_ocl) #the larger the difference, the smaller the actt1 and hence the larger 1/actt1
+            cl=ocl**2/(smd_ocl) #the larger the difference, the smaller the actt1 and hence the larger 1/actt1
             AgEE1,AcEE1=pytempura.norm_lens.qee(lmax, rlmin, rlmax, lcl[1,:],cl[1,:])
             AgEE1[np.where(AgEE1==0)] = 1e30
             AcEE1[np.where(AcEE1==0)] = 1e30
@@ -1116,15 +1119,15 @@ def diagonal_RDN0cross(est1,X,U,coaddX,coaddU,filters,mask,lmin,lmax,est2=None,c
             nc = AcEE**2*(1./AcEE0-1/AcEE1)
 
         elif est1=='TB':
-            AgTB,AcTB=pytempura.norm_lens.qtb(lmax, rlmin, rlmax, lcl[3,:],ocl[0,:],ocl[2,:])
+            AgTB,AcTB=pytempura.norm_lens.qtb(lmax, rlmin, rlmax, lcl[3,:],lcl[3,:],ocl[0,:],ocl[2,:])
             cl=ocl**2/(d_ocl)
-            AgTB0,AcTB0=pytempura.norm_lens.qtb(lmax, rlmin, rlmax, lcl[3,:],cl[0,:],cl[2,:] )
+            AgTB0,AcTB0=pytempura.norm_lens.qtb(lmax, rlmin, rlmax, lcl[3,:],lcl[3,:],cl[0,:],cl[2,:] )
             AgTB0[np.where(AgTB0==0)] = 1e30
             AcTB0[np.where(AcTB0==0)] = 1e30
 
             #sxs
-            cl=ocl**2/(s_ocl-d_ocl) #the larger the difference, the smaller the actt1 and hence the larger 1/actt1
-            AgTB1,AcTB1=pytempura.norm_lens.qtb(lmax, rlmin, rlmax, lcl[3,:],cl[0,:],cl[2,:])
+            cl=ocl**2/(smd_ocl) #the larger the difference, the smaller the actt1 and hence the larger 1/actt1
+            AgTB1,AcTB1=pytempura.norm_lens.qtb(lmax, rlmin, rlmax, lcl[3,:],lcl[3,:],cl[0,:],cl[2,:])
             AgTB1[np.where(AgTB1==0)] = 1e30
             AcTB1[np.where(AcTB1==0)] = 1e30
 
@@ -1140,7 +1143,7 @@ def diagonal_RDN0cross(est1,X,U,coaddX,coaddU,filters,mask,lmin,lmax,est2=None,c
             AcEB0[np.where(AcEB0==0)] = 1e30
 
             #sxs
-            cl=ocl**2/(s_ocl-d_ocl) #the larger the difference, the smaller the actt1 and hence the larger 1/actt1
+            cl=ocl**2/(smd_ocl) #the larger the difference, the smaller the actt1 and hence the larger 1/actt1
             AgEB1,AcEB1=pytempura.norm_lens.qeb(lmax, rlmin, rlmax, lcl[1,:],cl[1,:],cl[2,:])
             AgEB1[np.where(AgEB1==0)] = 1e30
             AcEB1[np.where(AcEB1==0)] = 1e30
