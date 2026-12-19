@@ -57,7 +57,8 @@ To install, run:
 
 ::
 
-    pip install  --no-build-isolation --editable . --refresh
+    python setup.py build_ext -i
+    pip install -e . --user
 
 Then copy ``input/config_template.yml`` to ``input/config.yml`` and edit
 it to match paths on your system (specifically, the ``data_path``

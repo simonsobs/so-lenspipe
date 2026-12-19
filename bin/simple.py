@@ -6,7 +6,7 @@ import os,sys
 import solenspipe
 from falafel import qe
 import mapsims
-from pixell import bench
+from enlib import bench
 import healpy as hp
 
 """
