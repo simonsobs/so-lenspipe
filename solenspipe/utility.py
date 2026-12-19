@@ -1049,8 +1049,8 @@ def diagonal_RDN0cross(est1,X,U,coaddX,coaddU,filters,
     # MV/MVPOL paths rebuild their own arrays from the full D_l/S_l.
     d_ocl=np.array([D_l[0][:ls.size],D_l[1][:ls.size],D_l[2][:ls.size],D_l[3][:ls.size]])
     s_ocl=np.array([S_l[0][:ls.size],S_l[1][:ls.size],S_l[2][:ls.size],S_l[3][:ls.size]])
-    # sxs spectra for the single-estimator branches: per-realization S-D by
-    # default, ensemble-mean override via smd (same convention as diagonal_RDN0mv)
+    # sxs spectra of the single-estimator branches: per-realization S-D by default, the
+    # ensemble mean when smd is given (as diagonal_RDN0mv; ported from origin/unified-dumbn0 64545f1)
     smd_ocl = np.asarray(smd)[:, :ls.size] if smd is not None else (s_ocl - d_ocl)
     ocl=ffl
     ocl[np.where(ocl==0)] = 1e30
@@ -1543,16 +1543,14 @@ def diagonal_RDN0mv(X,U,coaddX,coaddU,filters,mask,lmin,lmax,mlmax=None,
     s_ocl=np.array([S_l[0][:ls.size],S_l[1][:ls.size],S_l[2][:ls.size],S_l[3][:ls.size]])
     # sxs spectra: per-realization S-D by default, ensemble-mean override via smd
     smd_ocl = np.asarray(smd)[:, :ls.size] if smd is not None else (s_ocl - d_ocl)
-    # D entering the "1"-type (sxs-family) terms' (1 - D/ffl) factors. When the
-    # filter matches the legs' true power (ffl ~= D_TT, e.g. the nokmask ILC
-    # coadd80 filter), the per-realization factor is zero to within the D jitter
-    # and flips sign realization to realization; the norm evaluated on that
-    # near-null cl diverges with random sign (the rogue-row mechanism). Passing
-    # the ensemble-mean D here (Dl_sxs) makes every 1-term a stable per-set
-    # constant; constant offsets do not affect the scatter covariance.
-    d1_ocl = np.array([np.asarray(Dl_sxs)[0][:ls.size], np.asarray(Dl_sxs)[1][:ls.size],
-                       np.asarray(Dl_sxs)[2][:ls.size], np.asarray(Dl_sxs)[3][:ls.size]]) \
-        if Dl_sxs is not None else d_ocl
+    # The TTTE/TEEE "1"-type (sxs-family) terms take (S-D)/ffl*ffl in the TE-leg
+    # slot (upstream PR #59, simonsobs/so-lenspipe 36a7797, ported 2026-11-19);
+    # the former (1 - D/ffl)*ffl factor multiplied the TE leg by
+    # (S-D)/(ffl-D), which diverges with random sign when the filter matches the
+    # legs' power (ffl ~= D_TT), the rogue-row mechanism. The factor now involves
+    # only smd, so Dl_sxs (the ensemble-mean D that used to stabilize the old
+    # factor) is INERT and accepted only so existing callers keep working; with
+    # smd set to an ensemble mean every 1-term is still a constant.
     #dataxdata
 
     cl=ocl**2/(d_ocl)
@@ -1588,6 +1586,7 @@ def diagonal_RDN0mv(X,U,coaddX,coaddU,filters,mask,lmin,lmax,mlmax=None,
     n0TBg = AgTB**2*(1./AgTB0-1./AgTB1)  
     n0EEg = AgEE**2*(1./AgEE0-1./AgEE1)
     n0EBg = AgEB**2*(1./AgEB0-1./AgEB1)
+    # cross pairs: dxd minus sxs, as in the auto terms (upstream PR #59, d4f5495)
     n0TTTE=AgTT*AgTE*(AgTTTE0-AgTTTE1)
     n0TTEE=AgTT*AgEE*(AgTTEE0-AgTTEE1)
     n0TEEE=AgTE*AgEE*(AgTEEE0-AgTEEE1)
