@@ -7,6 +7,8 @@ from orphics import maps
 from falafel.utils import get_cmb_alm, get_theory_dicts
 import pytempura
 
+# for atomic writing/reading
+import shutil, os, stat, tempfile, time
 
 def eshow(x,fname): 
     ''' Define a function to quickly plot the maps '''
@@ -39,14 +41,13 @@ def project_mask(mask,shape,wcs,fname=None):
 #fitting functions
 
 def rolloff(ell, ell_off=None, alpha=-4, patience=2.):
-
-    """
+    '''
     Adapted from mapsims
     Get a transfer function T(ell) to roll off red noise at ell <
     ell_off.  ell should be an ndarray.  Above the cut-off,
     T(ell>=ell_off) = 1.  For T(ell<ell_off) will roll off smoothly,
-    approaching T(ell) \propto ell^-alpha.
-    """
+    approaching T(ell) propto ell^-alpha.
+    '''
     if ell_off is None or ell_off <= 0:
         return np.ones(ell.shape)
     L2 = ell_off
@@ -975,6 +976,11 @@ def get_theory_for_response(lmax=9000):
     return _theory_for_response_cache[lmax]
 _theory_for_response_cache = {}
 
+def spectra_as_arr(cl, lmax):
+    ls = np.arange(lmax+1)
+    return np.array([cl[0][:ls.size],cl[1][:ls.size],
+                     cl[2][:ls.size],cl[3][:ls.size]])
+
 def diagonal_RDN0cross(est1,X,U,coaddX,coaddU,filters,
                        mask,lmin,lmax,mlmax=None,est2=None,cross=True,
                        bh=False,nlpp=None,nlss=None,response=None,profile=None,
@@ -1011,7 +1017,9 @@ def diagonal_RDN0cross(est1,X,U,coaddX,coaddU,filters,
             single-estimator branches (TT incl. bh, TE, EE, TB, EB) and passed
             through to diagonal_RDN0mv / diagonal_RDN0mvpol for est1='MV' /
             'MVPOL'. The est2 pair branches still use per-realization S_l - D_l.
-            Dl_sxs only matters for MV (single estimators have no lone-D factor).
+        Dl_sxs (array, optional): override for the D_l spectra entering the sxs
+            terms. Dl_sxs only matters for MV
+            (single estimators have no lone-D factor).
 
     Returns:
         _type_: _description_
@@ -1040,17 +1048,17 @@ def diagonal_RDN0cross(est1,X,U,coaddX,coaddU,filters,
         nlss=nlss[:Lmax+1]
         response=response[:Lmax+1]
 
-    D_l=Dl if Dl is not None else get_Dpower(X,U,mask,m=4)
-    S_l=Sl if Sl is not None else get_Spower(coaddX,coaddU,mask)
+    D_l = get_Dpower(X,U,mask,m=4) if Dl is None else Dl
+    S_l = get_Spower(coaddX,coaddU,mask) if Sl is None else Sl
     #S_l=D_l
     # Rows are [TT, EE, BB, TE]; alm2cl on TEB alms returns TT,EE,BB,TE,EB,TB
     # so the TE slot is index 3. Only the est2 pair branches (TTTE/TTEE/TBEB)
     # below read slot 3; the single-estimator branches use slots 0-2 and the
     # MV/MVPOL paths rebuild their own arrays from the full D_l/S_l.
-    d_ocl=np.array([D_l[0][:ls.size],D_l[1][:ls.size],D_l[2][:ls.size],D_l[3][:ls.size]])
-    s_ocl=np.array([S_l[0][:ls.size],S_l[1][:ls.size],S_l[2][:ls.size],S_l[3][:ls.size]])
-    # sxs spectra of the single-estimator branches: per-realization S-D by default, the
-    # ensemble mean when smd is given (as diagonal_RDN0mv; ported from origin/unified-dumbn0 64545f1)
+    d_ocl = spectra_as_arr(D_l, Lmax) # np.array([D_l[0][:ls.size],D_l[1][:ls.size],D_l[2][:ls.size],D_l[3][:ls.size]])
+    s_ocl = spectra_as_arr(S_l, Lmax) # np.array([S_l[0][:ls.size],S_l[1][:ls.size],S_l[2][:ls.size],S_l[3][:ls.size]])
+    # sxs spectra for the single-estimator branches: per-realization S-D by
+    # default, ensemble-mean override via smd (same convention as diagonal_RDN0mv)
     smd_ocl = np.asarray(smd)[:, :ls.size] if smd is not None else (s_ocl - d_ocl)
     ocl=ffl
     ocl[np.where(ocl==0)] = 1e30
@@ -1536,21 +1544,21 @@ def diagonal_RDN0mv(X,U,coaddX,coaddU,filters,mask,lmin,lmax,mlmax=None,
 
     #prepare the sim total power spectrum
     #prepare the data total power spectrum
-    D_l=Dl if Dl is not None else get_Dpower(X,U,mask,m=4)
-    S_l=Sl if Sl is not None else get_Spower(coaddX,coaddU,mask)
+    D_l = get_Dpower(X,U,mask,m=4) if Dl is None else Dl
+    S_l = get_Spower(coaddX,coaddU,mask) if Sl is None else Sl
 
-    d_ocl=np.array([D_l[0][:ls.size],D_l[1][:ls.size],D_l[2][:ls.size],D_l[3][:ls.size]])
-    s_ocl=np.array([S_l[0][:ls.size],S_l[1][:ls.size],S_l[2][:ls.size],S_l[3][:ls.size]])
+    d_ocl = spectra_as_arr(D_l, Lmax)
+    s_ocl = spectra_as_arr(S_l, Lmax)
     # sxs spectra: per-realization S-D by default, ensemble-mean override via smd
     smd_ocl = np.asarray(smd)[:, :ls.size] if smd is not None else (s_ocl - d_ocl)
-    # The TTTE/TEEE "1"-type (sxs-family) terms take (S-D)/ffl*ffl in the TE-leg
-    # slot (upstream PR #59, simonsobs/so-lenspipe 36a7797, ported 2026-11-19);
-    # the former (1 - D/ffl)*ffl factor multiplied the TE leg by
-    # (S-D)/(ffl-D), which diverges with random sign when the filter matches the
-    # legs' power (ffl ~= D_TT), the rogue-row mechanism. The factor now involves
-    # only smd, so Dl_sxs (the ensemble-mean D that used to stabilize the old
-    # factor) is INERT and accepted only so existing callers keep working; with
-    # smd set to an ensemble mean every 1-term is still a constant.
+    # D entering the "1"-type (sxs-family) terms' (1 - D/ffl) factors. When the
+    # filter matches the legs' true power (ffl ~= D_TT, e.g. the nokmask ILC
+    # coadd80 filter), the per-realization factor is zero to within the D jitter
+    # and flips sign realization to realization; the norm evaluated on that
+    # near-null cl diverges with random sign (the rogue-row mechanism). Passing
+    # the ensemble-mean D here (Dl_sxs) makes every 1-term a stable per-set
+    # constant; constant offsets do not affect the scatter covariance.
+    # d1_ocl = d_ocl if Dl_sxs is None else spectra_as_arr(np.asarray(Dl_sxs), Lmax)
     #dataxdata
 
     cl=ocl**2/(d_ocl)
@@ -1681,7 +1689,9 @@ def diagonal_RDN0mv(X,U,coaddX,coaddU,filters,mask,lmin,lmax,mlmax=None,
 
 
 def diagonal_RDN0mvpol(X,U,coaddX,coaddU,filters,mask,lmin,lmax,mlmax=None,
-                       cross=True,bh=False,nlpp=None,nlss=None,response=None,profile=None,Lmax=None,Dl=None,Sl=None,smd=None,Dl_sxs=None,return_terms=False):
+                       cross=True,bh=False,nlpp=None,nlss=None,response=None,
+                       profile=None,Lmax=None,Dl=None,Sl=None,
+                       smd=None,Dl_sxs=None,return_terms=False):
     """Curvedsky dumb N0 for MVPOL currently no T.
 
     Dl/Sl: precomputed get_Dpower/get_Spower spectra (skips the alm2cl; X/U/
@@ -1730,10 +1740,11 @@ def diagonal_RDN0mvpol(X,U,coaddX,coaddU,filters,mask,lmin,lmax,mlmax=None,
 
     #prepare the sim total power spectrum
     #prepare the data total power spectrum
-    D_l=Dl if Dl is not None else get_Dpower(X,U,mask,m=4)
-    S_l=Sl if Sl is not None else get_Spower(coaddX,coaddU,mask)
-    d_ocl=np.array([D_l[0][:ls.size],D_l[1][:ls.size],D_l[2][:ls.size],D_l[3][:ls.size]])
-    s_ocl=np.array([S_l[0][:ls.size],S_l[1][:ls.size],S_l[2][:ls.size],S_l[3][:ls.size]])
+    D_l = get_Dpower(X,U,mask,m=4) if Dl is None else Dl
+    S_l = get_Spower(coaddX,coaddU,mask) if Sl is None else Sl
+
+    d_ocl = spectra_as_arr(D_l, Lmax)
+    s_ocl = spectra_as_arr(S_l, Lmax)
     # sxs spectra: per-realization S-D by default, ensemble-mean override via smd
     smd_ocl = np.asarray(smd)[:, :ls.size] if smd is not None else (s_ocl - d_ocl)
     #dataxdata
@@ -1794,3 +1805,77 @@ def diagonal_RDN0mvpol(X,U,coaddX,coaddU,filters,mask,lmin,lmax,mlmax=None,
         return mvdumbN0g*fac**2*0.25, mvdumbN0c*fac**2*0.25, terms
 
     return mvdumbN0g*fac**2*0.25,mvdumbN0c*fac**2*0.25
+
+
+#### adapted from https://stackoverflow.com/questions/11614815/a-safe-atomic-file-copy-operation
+# Source - https://stackoverflow.com/a/74687845
+# Posted by therightstuff
+# Retrieved 2026-05-19, License - CC BY-SA 4.0
+
+def copy_with_metadata(source, target):
+    """Copy file with all its permissions and metadata.
+    
+    Lifted from https://stackoverflow.com/a/43761127/2860309
+    :param source: source file name
+    :param target: target file name
+    """
+    # copy content, stat-info (mode too), timestamps...
+    shutil.copy2(source, target)
+    # copy owner and group
+    st = os.stat(source)
+    os.chown(target, st[stat.ST_UID], st[stat.ST_GID])
+
+
+def atomic_write(filename, file_contents, txt=False, mode="w", mutex=None):
+    """Write to a temporary file and rename it to avoid file corruption.
+    Attribution: @therightstuff, @deichrenner, @hrudham
+    :param file_contents: contents to be written to file
+    :param target_file_path: the file to be created or replaced
+    :param mode: the file mode defaults to "w", only "w" and "a" are supported
+    :param mutex: mpi4py.util.sync.Mutex object, since copy_with_metadata is
+                  not thread-safe?
+    """
+    # Use the same directory as the destination file so that moving it across
+    # file systems does not pose a problem.
+    temp_file = tempfile.NamedTemporaryFile(
+        delete=False,
+        dir=os.path.dirname(filename))
+    try:
+        # preserve file metadata if it already exists
+        if mutex is not None:
+            with mutex:
+                if os.path.exists(filename):
+                    try:
+                        copy_with_metadata(filename, temp_file.name)
+                    except OSError:
+                        pass # just skip, not necessary
+
+                with open(temp_file.name, mode + "b") as f:
+                    if txt: np.savetxt(f, file_contents)
+                    else: np.save(f, file_contents) # .npy
+                    # flush buffer
+                    f.flush()
+                    os.fsync(f.fileno())
+        else:
+            if os.path.exists(filename):
+                try:
+                    copy_with_metadata(filename, temp_file.name)
+                except OSError:
+                    pass # just skip, not necessary
+
+            with open(temp_file.name, mode + "b") as f:
+                if txt: np.savetxt(f, file_contents)
+                else: np.save(f, file_contents) # .npy
+                # flush buffer
+                f.flush()
+                os.fsync(f.fileno())
+
+        # replacing is atomic
+        os.replace(temp_file.name, filename)
+
+    finally:
+        if os.path.exists(temp_file.name):
+            try:
+                os.unlink(temp_file.name)
+            except:
+                pass
